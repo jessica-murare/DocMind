@@ -115,7 +115,7 @@ docmind/
 ### 1. Clone and install
 
 ```bash
-git clone https://github.com/yourusername/docmind.git
+git clone https://github.com/jessica-murare/docmind.git
 cd docmind
 python -m venv .venv
 .venv\Scripts\activate        # Windows
