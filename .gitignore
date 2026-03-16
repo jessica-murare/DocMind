@@ -42,6 +42,7 @@ htmlcov/
 *.pid
 *.sqlite3
 *.db
+*.pkl
 
 # IDE and OS files
 .vscode/
@@ -51,6 +52,12 @@ Thumbs.db
 
 # Project-generated data
 data/processed/
+data/cache/
 chroma/
 chroma_db/
 vector_store/
+
+# Local app files
+uploads/
+tmp/
+temp/

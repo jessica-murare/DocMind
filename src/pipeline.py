@@ -1,6 +1,8 @@
 # src/pipeline.py
-import os
+import sys
+import pickle
 from typing import Iterator
+from pathlib import Path
 from parser import PDFParser
 from chunking import DocumentChunker
 from vector_store import VectorStore
@@ -13,10 +15,14 @@ class DocMindPipeline:
         self,
         pdf_path: str = None,
         describe_images: bool = False,
+        cache_dir: str = "data/cache",
     ):
         print("=== Initialising DocMind ===")
         self.pdf_path = pdf_path
         self.describe_images = describe_images
+        self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_file = self.cache_dir / "chunks.pkl"
 
         self.parser = PDFParser(
             pdf_path=pdf_path,
@@ -29,32 +35,52 @@ class DocMindPipeline:
         self.reranker = ReRanker()
         self.chunks = []
 
+    def _save_chunks_cache(self, chunks: list) -> None:
+        with open(self.cache_file, "wb") as f:
+            pickle.dump(chunks, f)
+        print(f"  Chunks cached to {self.cache_file}")
+
+    def _load_chunks_cache(self) -> list:
+        with open(self.cache_file, "rb") as f:
+            chunks = pickle.load(f)
+        print(f"  Loaded {len(chunks)} chunks from cache")
+        return chunks
+
     def index(self) -> None:
-        """Parse → chunk → embed → store. Skips if already indexed."""
+        """Full pipeline — parse, chunk, embed, store. Run once."""
         if not self.parser:
             raise ValueError("No PDF path provided.")
-        
-         # Parse + chunk once, keep in memory
         docs = self.parser.parse()
         self.chunks = self.chunker.chunk_documents(docs)
-
-        # Upload to Pinecone (skips if already there)
+        self._save_chunks_cache(self.chunks)
         self.store.add_chunks(self.chunks)
-
         print(f"  Ready — {self.store.count()} vectors in Pinecone")
 
-        # docs = self.parser.parse()
-        # self.chunks = self.chunker.chunk_documents(docs)
-        # self.store.add_chunks(self.chunks)
+    def load_existing(self) -> None:
+        """
+        Fast startup — no PDF parsing.
+        Loads chunks from disk cache for BM25,
+        connects to existing Pinecone index.
+        """
+        print("  Checking Pinecone...")
+        count = self.store.count()
+        if count == 0:
+            raise ValueError(
+                "Pinecone is empty. Run pipeline.index() first."
+            )
+        print(f"  Pinecone has {count} vectors")
 
-        # # Always reload from store so chunks are available
-        # self.chunks = self.store.get_all_chunks()
-        # if not self.chunks:
-        #     # Pinecone doesn't support get_all — rebuild from parsing
-        #     docs = self.parser.parse()
-        #     self.chunks = self.chunker.chunk_documents(docs)
+        if self.cache_file.exists():
+            self.chunks = self._load_chunks_cache()
+        elif self.parser:
+            print("  No cache found — parsing PDF once to build BM25 index...")
+            docs = self.parser.parse()
+            self.chunks = self.chunker.chunk_documents(docs)
+            self._save_chunks_cache(self.chunks)
+        else:
+            print("  WARNING: No chunks available for BM25")
 
-        #print(f"  Ready — {self.store.count()} vectors in Pinecone")
+        print(f"  Ready — {len(self.chunks)} chunks loaded")
 
     def _get_retriever(self) -> HybridRetriever:
         return HybridRetriever(
@@ -63,21 +89,18 @@ class DocMindPipeline:
         )
 
     def query(self, question: str, top_k: int = 5) -> dict:
-        """Retrieve + re-rank + generate. Returns full result dict."""
         retriever = self._get_retriever()
         candidates = retriever.retrieve(question, top_k=top_k * 3)
         final_chunks = self.reranker.rerank(question, candidates, top_k=top_k)
         return self.generator.generate(question, final_chunks)
 
     def stream(self, question: str, top_k: int = 5) -> Iterator[str]:
-        """Same as query() but streams tokens for the UI."""
         retriever = self._get_retriever()
         candidates = retriever.retrieve(question, top_k=top_k * 3)
         final_chunks = self.reranker.rerank(question, candidates, top_k=top_k)
         return self.generator.generate_stream(question, final_chunks)
 
     def ask(self, question: str) -> None:
-        """Pretty-print a Q&A for testing."""
         print(f"\nQ: {question}")
         result = self.query(question)
         print(f"A: {result['answer']}")
@@ -88,9 +111,8 @@ if __name__ == "__main__":
     pipeline = DocMindPipeline(
         pdf_path="data/raw/infosys_annual_report.pdf",
     )
+    # First time: builds cache + uploads to Pinecone
     pipeline.index()
 
-    pipeline.ask("What was Infosys total revenue in fiscal 2025?")
-    pipeline.ask("How many employees does Infosys have?")
-    pipeline.ask("What are the key risk factors mentioned?")
-    pipeline.ask("What is the dividend per share?")
+    # Test
+    pipeline.ask("What was Infosys revenue in fiscal 2025?")
